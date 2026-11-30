@@ -720,7 +720,7 @@ const OHM_R0_ROW: [u8; hy::CFG_LEN] = {
 
 /// Continuity row, POSITIVE source (local change; the stock f11 row drives
 /// the jack to AGNDN7 = -60/120 x REFO = about -0.6 V). The row is the stock
-/// f11 with three bytes changed so it works like the ohm rows (positive
+/// f11 with four bytes changed so it works like the ohm rows (positive
 /// source, FB - RLU reference):
 ///   R31 SFUVR 0xd -> 0x3: OP3's VREF = AGNDP9 = +100/120 x 1.25 V = +1.04 V
 ///       (the highest positive tap below the VDS taps (~2.1 V); the chip
@@ -728,16 +728,21 @@ const OHM_R0_ROW: [u8; hy::CFG_LEN] = {
 ///   R28 0x44 -> 0x00: AD1 reference SAD1RH / RL = FB / RLU again, as every
 ///       ohm row (the stock f11 swaps them because its source is negative,
 ///       hence the stock's minus sign in `poll_cont`).
-///   R21 0xec -> 0xbd: the beeper's comparator window on OP1O mirrored:
-///       SCMPRH = AGNDP3 (+62.5 mV), SCMPRL = AGNDN1 (-20.8 mV). Stock was
-///       0 .. -41.7 mV (AGNDP0 / AGNDN2). +62.5 mV keeps the beep threshold
-///       near the stock ~67 ohm with the larger source (INFERRED: ~60 ohm
-///       from the divider model; not measured); the -20.8 mV low side keeps
-///       a dead short inside the window whatever the sign of the offset.
+///   R20 0x56 -> 0x52: the CMP pin buffer (ENPCMPO) off at mode entry; the
+///       beeper is switched by the firmware (`poll_cont`, as the diode's),
+///       see R21.
+///   R21 0xec -> 0xf8: SCMPRH = AGNDN1 (-20.8 mV), SCMPRL = AGNDN6 (-125 mV):
+///       OP1O (the drop across Rx) is never below them with a positive
+///       source, so the comparator latch (CTSTA ACPO) stays high and the CMP
+///       pin follows ENPCMPO alone. The stock window (0 .. -41.7 mV) cannot
+///       be mirrored: the latch sets above SCMPRH and clears below SCMPRL, so
+///       with a positive source (the drop rises with R) it beeped on open
+///       leads (device, first test of this change).
 /// NOT measured on a meter.
 const CONT_ROW: [u8; hy::CFG_LEN] = {
     let mut c = CFG_F11[0];
-    c[0x01] = 0xbd;
+    c[0x00] = 0x52;
+    c[0x01] = 0xf8;
     c[0x08] = 0x00;
     c[0x11] = (c[0x11] & 0xf0) | 0x03;
     c
@@ -2034,8 +2039,9 @@ pub struct Dmm {
     beep_e: u8,
     beep_next: u64,
     beep_n: u8,
-    /// The beeper's condition (`beeping`): continuity, CTSTA ACPO as last
-    /// read; diode, the pattern's last on / off (`diode_beep`).
+    /// The beeper's condition (`beeping`): continuity, the last on / off
+    /// `poll_cont` wrote to ENPCMPO; diode, the pattern's last on / off
+    /// (`diode_beep`).
     beep_on: bool,
     t_phase: u8,
     t_code_a: i32,
@@ -2255,6 +2261,11 @@ const PKH_RESTART: bool = true;
 /// LIVE? thresholds: ohm AD1 code (0.24 % of 2^23), continuity ohm, diode V.
 const LIVE_CODE: i32 = 20_000;
 const LIVE_CONT_OHM: f32 = 2.0;
+/// Continuity beeper (switched by the firmware, `poll_cont`): on below
+/// CONT_BEEP_ON_OHM, off again above CONT_BEEP_OFF_OHM. The stock comparator
+/// beeped below about 67 ohm (INFERRED).
+const CONT_BEEP_ON_OHM: f32 = 67.0;
+const CONT_BEEP_OFF_OHM: f32 = 72.0;
 /// Continuity / diode V_GATE (owner 2026-10-26: A-JACK for ~1.5 s while the
 /// probes were touched together in continuity, A jack empty): a reading
 /// under OL within this long = V-COM closed, no A-JACK (an asserted one
@@ -4808,15 +4819,6 @@ impl Dmm {
         if !self.pw.on && (self.probe || self.sent.kind == Kind::CmpA) {
             self.aprot_poll(clk, now);
         }
-        if self.mode == 11 && self.jwin == 0 && !self.pw.on && !hy::streaming() && !self.sent.blanked(now) {
-            // The continuity beeper's comparator: CTSTA bit 6 (ACPO) is
-            // the latch whose buffered copy CMPO drives the CMP pin
-            // (datasheet, comparator section), also while ENPCMPO is off
-            // (volume 0 %, `mute`). Every poll (5 ms), also through the
-            // entry settle (the beeper sounds from the row write on; not
-            // in the relay pulse's blank): `beeping`.
-            self.beep_on = hy::read1(0x14) & 0x40 != 0;
-        }
         if now < self.deadline {
             // AC+DC: the comparator watches through the phase settles too
             // (600..900 ms each; A-JACK clears 1 s after the last hit).
@@ -6089,6 +6091,16 @@ impl Dmm {
         self.live = ohm < -LIVE_CONT_OHM;
         let ohm = ohm.max(0.0);
         let ol = ohm > 1000.0;
+        // The beeper: ENPCMPO (R20 bit 2) on / off by the reading, like the
+        // diode's patterns (`diode_beep`); `hy::write` leaves it off at
+        // volume 0 %. Not while the power meter or DBG:SRC has the row.
+        // An external voltage (`live`) does not beep.
+        let thr = if self.beep_on { CONT_BEEP_OFF_OHM } else { CONT_BEEP_ON_OHM };
+        let on = !self.live && !ol && ohm < thr;
+        if !self.pw.on && !src::active() {
+            hy::write(0x20, &[if on { 0x56 } else { 0x52 }]);
+            self.beep_on = on;
+        }
         Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(ohm, 2, "\u{3a9}") }, ohm))
     }
 
