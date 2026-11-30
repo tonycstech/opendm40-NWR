@@ -2933,13 +2933,13 @@ mod tests {
         let mut s = Sentinel::new();
         s.configured(Kind::Ad2A, 0, true);
         s.jchk = true;
-        s.jack_result(100, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(100, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         s.sample_peak(1000, 0, 20_000);
         assert!(s.jack_due(1010));
         s.sample_peak(1100, 0, 20_000);
         s.sample_peak(1200, 0, 20_000);
         assert_eq!(s.alert, Alert::None);
-        s.jack_result(1250, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(1250, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         assert_eq!(s.alert, Alert::AJack);
         assert!(!s.jack_due(1300));
         assert!(s.jack_due(1550));
@@ -3525,8 +3525,8 @@ mod tests {
         // An A-JACK in force keeps its verdict on show.
         s.sample_peak(300, 0, 20_000);
         s.sample_peak(400, 0, 20_000);
-        s.jack_result(410, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(410, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         assert_eq!((s.alert, jack(&s)), (Alert::AJack, (0, s.jack_mv)));
-        assert!(s.jack_mv < -400);
+        assert!(s.jack_mv > 400);
     }
 }
