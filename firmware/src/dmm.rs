@@ -5035,6 +5035,7 @@ impl Dmm {
 
     /// AD1 OSR switching of continuity: stable -> 0x17 (32768, written
     /// once), else `fast`.
+    #[allow(dead_code)]
     fn osr(&mut self, ad1: i32, thr: i32, fast: u8) {
         let was = self.r22;
         if (ad1 - self.prev_ad1).abs() <= thr {
@@ -6080,7 +6081,16 @@ impl Dmm {
 
     fn poll_cont(&mut self) -> Option<Reading> {
         let ad1 = self.ad1()?;
-        self.osr(ad1, 0x206, 0x14);
+        // Local change: continuity stays on the fast OSR. The stock `osr`
+        // switches to OSR_SLOW (0x17, 400 ms per conversion) while the
+        // reading is steady, and the firmware beeper (above) follows this
+        // reading, so the beep came ~0.5 s after the contact.
+        if self.r22 != 0x14 {
+            hy::write(0x22, &[0x14]);
+            self.r22 = 0x14;
+            self.r22_dropping();
+        }
+        self.prev_ad1 = ad1;
         // Negative results (a source, a diode the wrong way or a charged
         // capacitor on the jacks) clamp to 0 as the stock (dmm_v2_6.h m+0x18:
         // only its raw mode skips the clamp); emulator cross table.
