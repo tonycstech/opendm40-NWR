@@ -477,11 +477,14 @@ pub const JACK_R25_MASK: u8 = 0x3D;
 /// Ohm: driven above this (V): over the highest stock open-circuit voltage
 /// (2.17 V, VDS15 / R1K) and below where the pickup starts (> 3.0 V).
 pub const JACK_OHM_HI: f32 = 2.35;
-/// Continuity: driven above this (V; its own source is ~-0.48 V, a short
-/// ~0 V; any positive source is "the other sign", as LIVE? reads it).
-pub const JACK_CONT_HI: f32 = 0.3;
-/// Driven below this (V), both rows (ohm never goes below COM by itself;
-/// continuity's source is ~-0.48 V).
+/// Continuity: driven above this (V). Its own source is now positive (local
+/// change, `dmm.rs` CONT_ROW: AGNDP9, +1.04 V; the stock row's -0.48 V open
+/// input scaled by 1.04 / 0.625 gives ~+0.8 V, INFERRED), a short ~0 V.
+pub const JACK_CONT_HI: f32 = 1.3;
+/// Continuity: driven below this (V); any negative source is "the other
+/// sign", as LIVE? reads it.
+pub const JACK_CONT_LO: f32 = -0.3;
+/// Ohm: driven below this (V) (ohm never goes below COM by itself).
 pub const JACK_LO: f32 = -0.9;
 /// Ohm, the 6 / 60 Mohm rows (r5 / r6): OP1O below this (V) in the jack
 /// check = the input sits at the row's own source (1.62 / 1.38 V open,
@@ -509,8 +512,8 @@ pub fn jack_driven(ohm: bool, pkmin: i32, pkmax: i32) -> Option<bool> {
     if pkmax < pkmin {
         return None;
     }
-    let hi = if ohm { JACK_OHM_HI } else { JACK_CONT_HI };
-    Some(pkmax as f32 > hi * JACK_CODES_PER_V || (pkmin as f32) < JACK_LO * JACK_CODES_PER_V)
+    let (hi, lo) = if ohm { (JACK_OHM_HI, JACK_LO) } else { (JACK_CONT_HI, JACK_CONT_LO) };
+    Some(pkmax as f32 > hi * JACK_CODES_PER_V || (pkmin as f32) < lo * JACK_CODES_PER_V)
 }
 
 /// The jack check's row (ohm / resistive temperature, over `row_for`'s
@@ -2919,22 +2922,24 @@ mod tests {
         hits(&mut s, 310, 600);
         s.jack_result(600, true, v(-0.2), v(4.0), f32::NEG_INFINITY);
         assert_ne!(s.alert, Alert::AJack);
-        // Continuity: its -0.48 V source is free, a positive source driven.
-        assert_eq!(jack_driven(false, v(-0.49), v(-0.47)), Some(false));
-        assert_eq!(jack_driven(false, v(0.9), v(1.1)), Some(true));
+        // Continuity: its own ~+0.8 V source is free, a negative source (and
+        // one far above its own) driven.
+        assert_eq!(jack_driven(false, v(0.79), v(0.81)), Some(false));
+        assert_eq!(jack_driven(false, v(-0.6), v(-0.4)), Some(true));
+        assert_eq!(jack_driven(false, v(1.4), v(1.6)), Some(true));
         assert_eq!(jack_driven(true, v(0.77), v(0.79)), Some(false));
         assert_eq!(jack_driven(true, 10, 0), None);
         // A verdict from before the run does not count; one is due again.
         let mut s = Sentinel::new();
         s.configured(Kind::Ad2A, 0, true);
         s.jchk = true;
-        s.jack_result(100, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(100, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         s.sample_peak(1000, 0, 20_000);
         assert!(s.jack_due(1010));
         s.sample_peak(1100, 0, 20_000);
         s.sample_peak(1200, 0, 20_000);
         assert_eq!(s.alert, Alert::None);
-        s.jack_result(1250, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(1250, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         assert_eq!(s.alert, Alert::AJack);
         assert!(!s.jack_due(1300));
         assert!(s.jack_due(1550));
@@ -3520,8 +3525,8 @@ mod tests {
         // An A-JACK in force keeps its verdict on show.
         s.sample_peak(300, 0, 20_000);
         s.sample_peak(400, 0, 20_000);
-        s.jack_result(410, false, v(-0.49), v(-0.47), f32::NEG_INFINITY);
+        s.jack_result(410, false, v(0.79), v(0.81), f32::NEG_INFINITY);
         assert_eq!((s.alert, jack(&s)), (Alert::AJack, (0, s.jack_mv)));
-        assert!(s.jack_mv < -400);
+        assert!(s.jack_mv > 400);
     }
 }
