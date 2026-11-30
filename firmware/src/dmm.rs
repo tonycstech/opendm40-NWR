@@ -718,6 +718,31 @@ const OHM_R0_ROW: [u8; hy::CFG_LEN] = {
     c
 };
 
+/// Continuity row, POSITIVE source (local change; the stock f11 row drives
+/// the jack to AGNDN7 = -60/120 x REFO = about -0.6 V). The row is the stock
+/// f11 with three bytes changed so it works like the ohm rows (positive
+/// source, FB - RLU reference):
+///   R31 SFUVR 0xd -> 0x3: OP3's VREF = AGNDP9 = +100/120 x 1.25 V = +1.04 V
+///       (the highest positive tap below the VDS taps (~2.1 V); the chip
+///       has no +1.2 V tap).
+///   R28 0x44 -> 0x00: AD1 reference SAD1RH / RL = FB / RLU again, as every
+///       ohm row (the stock f11 swaps them because its source is negative,
+///       hence the stock's minus sign in `poll_cont`).
+///   R21 0xec -> 0xbd: the beeper's comparator window on OP1O mirrored:
+///       SCMPRH = AGNDP3 (+62.5 mV), SCMPRL = AGNDN1 (-20.8 mV). Stock was
+///       0 .. -41.7 mV (AGNDP0 / AGNDN2). +62.5 mV keeps the beep threshold
+///       near the stock ~67 ohm with the larger source (INFERRED: ~60 ohm
+///       from the divider model; not measured); the -20.8 mV low side keeps
+///       a dead short inside the window whatever the sign of the offset.
+/// NOT measured on a meter.
+const CONT_ROW: [u8; hy::CFG_LEN] = {
+    let mut c = CFG_F11[0];
+    c[0x01] = 0xbd;
+    c[0x08] = 0x00;
+    c[0x11] = (c[0x11] & 0xf0) | 0x03;
+    c
+};
+
 // Ohm r7: the experimental 600 Mohm range (firmware/docs/ohm-600m.md). Manual
 // only: the autorange, the AUTO key's short-press range steps and a restored
 // setting never reach it (`set_range` item 7, SCPI RES:RANG above 60 Mohm).
@@ -976,11 +1001,13 @@ pub const OHM_ISC: [[Option<f32>; 2]; 7] = [
 /// through RLD, not an Rref; 0.756 mA measured on one unit (VDS15 tap, the
 /// MR9270S+ mA input into the jacks; device-check "RLD current-source path").
 pub const DIODE_I: f32 = 0.756e-3;
-/// Continuity test current (A), signed against diode's: -0.260 mA measured
-/// on one unit (MR9271S mA input into V/ohm - COM, 2026-10-30; diode read
-/// +0.753 mA, ohm 600 +0.868 mA the same way): its source drives the other
-/// way.
-pub const CONT_I: f32 = -0.260e-3;
+/// Continuity test current (A). The stock row (source AGNDN7, about -0.6 V)
+/// measured -0.260 mA on one unit (MR9271S mA input into V/ohm - COM,
+/// 2026-10-30; diode read +0.753 mA, ohm 600 +0.868 mA the same way). With
+/// `CONT_ROW`'s +1.04 V source (AGNDP9) the current is positive, like the
+/// ohm and diode rows': -0.260 mA x (1.0417 V / 0.625 V) = +0.433 mA
+/// (INFERRED by scaling with the source voltage; not measured).
+pub const CONT_I: f32 = 0.433e-3;
 
 /// Ohm test current (A) of range `r` and variant `var` (Dmm::ohm_var):
 /// OHM_ISC, the most the range drives through the probes (with R between
@@ -3069,7 +3096,7 @@ impl Dmm {
                     &OHM600_ROW
                 } else if r == 0 { &OHM_R0_ROW } else if self.ohm_var == 1 { &CFG_F10_P8SET[r.min(6)] } else { &CFG_F10_P8CLR[r.min(6)] }
             }
-            11 => &CFG_F11[0],
+            11 => &CONT_ROW,
             12 => &CFG_F12[0],
             13 => {
                 if r == 7 { &CFG_F13_R7 } else { &CFG_F13[r.min(6)] }
@@ -6055,7 +6082,10 @@ impl Dmm {
         // Negative results (a source, a diode the wrong way or a charged
         // capacitor on the jacks) clamp to 0 as the stock (dmm_v2_6.h m+0x18:
         // only its raw mode skips the clamp); emulator cross table.
-        let ohm = -(ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0);
+        // `CONT_ROW` has a positive source and the ohm rows' FB - RLU
+        // reference, so the code is positive for a resistance (the stock
+        // f11 row, a negative source, had the minus sign here).
+        let ohm = (ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0);
         self.live = ohm < -LIVE_CONT_OHM;
         let ohm = ohm.max(0.0);
         let ol = ohm > 1000.0;
