@@ -2279,7 +2279,7 @@ const CONT_OSR: u8 = 0x12;
 /// Continuity display (local change): a new reading to the display at most
 /// every CONT_DISP_MS (the mean of the conversions since the last one); the
 /// beeper still follows every conversion.
-const CONT_DISP_MS: u64 = 500;
+const CONT_DISP_MS: u64 = 125;
 /// Continuity / diode V_GATE (owner 2026-10-26: A-JACK for ~1.5 s while the
 /// probes were touched together in continuity, A jack empty): a reading
 /// under OL within this long = V-COM closed, no A-JACK (an asserted one
