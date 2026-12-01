@@ -2279,7 +2279,12 @@ const CONT_OSR: u8 = 0x12;
 /// Continuity display (local change): a new reading to the display at most
 /// every CONT_DISP_MS (the mean of the conversions since the last one); the
 /// beeper still follows every conversion.
-const CONT_DISP_MS: u64 = 125;
+const CONT_DISP_MS: u64 = 500;
+/// Continuity zero (local change), ohm: subtracted from every reading, the
+/// leads and the offset of the positive source. 0.0 = none. To set it: short
+/// the probes, read the display (with CONT_ZERO_OHM at 0.0), put that number
+/// here. (The meter's REL does the same without a rebuild.)
+const CONT_ZERO_OHM: f32 = 0.0;
 /// Continuity / diode V_GATE (owner 2026-10-26: A-JACK for ~1.5 s while the
 /// probes were touched together in continuity, A jack empty): a reading
 /// under OL within this long = V-COM closed, no A-JACK (an asserted one
@@ -6114,16 +6119,18 @@ impl Dmm {
         // `CONT_ROW` has a positive source and the ohm rows' FB - RLU
         // reference, so the code is positive for a resistance (the stock
         // f11 row, a negative source, had the minus sign here).
-        let ohm = (ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0);
-        self.live = ohm < -LIVE_CONT_OHM;
-        let ohm = ohm.max(0.0);
-        let ol = ohm > 1000.0;
+        // `raw` keeps its sign (noise around a short goes a little below 0):
+        // clamped per conversion, the mean of a short would sit above 0 and
+        // a single negative sample would call LIVE?. `live` is judged on the
+        // display's mean below instead.
+        let raw = (ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0) - CONT_ZERO_OHM;
+        let ol = raw > 1000.0;
         // The beeper: ENPCMPO (R20 bit 2) on / off by the reading, like the
         // diode's patterns (`diode_beep`); `hy::write` leaves it off at
         // volume 0 %. Not while the power meter or DBG:SRC has the row.
         // An external voltage (`live`) does not beep.
         let thr = if self.beep_on { CONT_BEEP_OFF_OHM } else { CONT_BEEP_ON_OHM };
-        let on = !self.live && !ol && ohm < thr;
+        let on = !self.live && !ol && raw < thr;
         if !self.pw.on && !src::active() {
             hy::write(0x20, &[if on { 0x56 } else { 0x52 }]);
             self.beep_on = on;
@@ -6136,14 +6143,16 @@ impl Dmm {
             self.cont_n = 0;
         }
         if !ol {
-            self.cont_sum += ohm;
+            self.cont_sum += raw;
             self.cont_n += 1;
         }
         if self.t_poll.saturating_sub(self.cont_t) < CONT_DISP_MS {
             return None;
         }
         self.cont_t = self.t_poll;
-        let shown = if !ol && self.cont_n > 0 { self.cont_sum / self.cont_n as f32 } else { ohm };
+        let mean = if !ol && self.cont_n > 0 { self.cont_sum / self.cont_n as f32 } else { raw };
+        self.live = !ol && mean < -LIVE_CONT_OHM;
+        let shown = mean.max(0.0);
         self.cont_sum = 0.0;
         self.cont_n = 0;
         Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(shown, 2, "\u{3a9}") }, shown))
