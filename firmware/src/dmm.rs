@@ -2266,6 +2266,11 @@ const LIVE_CONT_OHM: f32 = 2.0;
 /// beeped below about 67 ohm (INFERRED).
 const CONT_BEEP_ON_OHM: f32 = 67.0;
 const CONT_BEEP_OFF_OHM: f32 = 72.0;
+/// Continuity AD1 R22 (local change): OSR 1024 chopped, about 12 ms per
+/// conversion (the stock's fast 0x14 is OSR 4096, about 50 ms; the row's own
+/// 0x13, about 25 ms). The firmware beeper follows each conversion, so this
+/// is its delay. INFERRED timing (OSR / 82 kHz, from OSR_SLOW's 400 ms).
+const CONT_OSR: u8 = 0x12;
 /// Continuity / diode V_GATE (owner 2026-10-26: A-JACK for ~1.5 s while the
 /// probes were touched together in continuity, A jack empty): a reading
 /// under OL within this long = V-COM closed, no A-JACK (an asserted one
@@ -6085,9 +6090,9 @@ impl Dmm {
         // switches to OSR_SLOW (0x17, 400 ms per conversion) while the
         // reading is steady, and the firmware beeper (above) follows this
         // reading, so the beep came ~0.5 s after the contact.
-        if self.r22 != 0x14 {
-            hy::write(0x22, &[0x14]);
-            self.r22 = 0x14;
+        if self.r22 != CONT_OSR {
+            hy::write(0x22, &[CONT_OSR]);
+            self.r22 = CONT_OSR;
             self.r22_dropping();
         }
         self.prev_ad1 = ad1;
