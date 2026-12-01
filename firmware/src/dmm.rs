@@ -2097,6 +2097,11 @@ pub struct Dmm {
     fast: &'static mut Fast,
     /// Time of `poll` (ms), for the interval measurements below.
     t_poll: u64,
+    /// Continuity display (local change): time of the last reading handed
+    /// to the display (ms) and the sum / count of the conversions since.
+    cont_t: u64,
+    cont_sum: f32,
+    cont_n: u32,
     /// Last reading / last AD1 conversion (ms; None: the next interval spans
     /// a config write and is not counted) and their measured mean intervals.
     t_rd: Option<u64>,
@@ -2271,6 +2276,10 @@ const CONT_BEEP_OFF_OHM: f32 = 72.0;
 /// 0x13, about 25 ms). The firmware beeper follows each conversion, so this
 /// is its delay. INFERRED timing (OSR / 82 kHz, from OSR_SLOW's 400 ms).
 const CONT_OSR: u8 = 0x12;
+/// Continuity display (local change): a new reading to the display at most
+/// every CONT_DISP_MS (the mean of the conversions since the last one); the
+/// beeper still follows every conversion.
+const CONT_DISP_MS: u64 = 500;
 /// Continuity / diode V_GATE (owner 2026-10-26: A-JACK for ~1.5 s while the
 /// probes were touched together in continuity, A jack empty): a reading
 /// under OL within this long = V-COM closed, no A-JACK (an asserted one
@@ -2793,6 +2802,9 @@ impl Dmm {
             rate: Rate::Medium,
             fast: fastvos::fast_static(),
             t_poll: 0,
+            cont_t: 0,
+            cont_sum: 0.0,
+            cont_n: 0,
             t_rd: None,
             period_ms: 0.0,
             t_conv: None,
@@ -6116,7 +6128,25 @@ impl Dmm {
             hy::write(0x20, &[if on { 0x56 } else { 0x52 }]);
             self.beep_on = on;
         }
-        Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(ohm, 2, "\u{3a9}") }, ohm))
+        // The display: not every conversion (about 12 ms apart, too fast to
+        // read) but every CONT_DISP_MS, the mean of the readings under OL
+        // since the last one (OL if the latest is OL).
+        if self.t_poll.saturating_sub(self.cont_t) > 4 * CONT_DISP_MS {
+            self.cont_sum = 0.0;
+            self.cont_n = 0;
+        }
+        if !ol {
+            self.cont_sum += ohm;
+            self.cont_n += 1;
+        }
+        if self.t_poll.saturating_sub(self.cont_t) < CONT_DISP_MS {
+            return None;
+        }
+        self.cont_t = self.t_poll;
+        let shown = if !ol && self.cont_n > 0 { self.cont_sum / self.cont_n as f32 } else { ohm };
+        self.cont_sum = 0.0;
+        self.cont_n = 0;
+        Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(shown, 2, "\u{3a9}") }, shown))
     }
 
     fn poll_diode(&mut self, now: u64) -> Option<Reading> {
